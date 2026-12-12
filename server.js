@@ -1,42 +1,57 @@
 const express = require('express');
+const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const AutoTrader = require('./trader');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const COMMENTS_FILE = path.join(__dirname, 'comments.json');
 
+app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Watchdog & Self-Monitoring State
+const trader = new AutoTrader();
 const watchdog = {
   startedAt: new Date().toISOString(),
   checksRun: 0,
   lastCheck: null,
-  errorsLogged: [],
-  worker: { running: false, pid: null, restarts: 0, lastExit: null }
+  errorsLogged: []
 };
 
-// Front-Page & Monetization Routes
+// Public Routes
 app.get('/signals', (req, res) => res.sendFile(path.join(__dirname, 'public', 'signals.html')));
 app.get('/pay', (req, res) => res.sendFile(path.join(__dirname, 'public', 'pay.html')));
 app.get('/referrals', (req, res) => res.sendFile(path.join(__dirname, 'public', 'referrals.html')));
 
-// Affiliate Redirect Tracker
-app.get('/go/binance', (req, res) => {
-  res.redirect(302, 'https://www.binance.com/referral/earn-together/refer2earn-usdc/claim?hl=en&ref=GRO_28502_7C64B&utm_source=referral_entrance');
-});
-
-// Live Health & Watchdog Endpoint
+// Health & Watchdog API
 app.get('/health', (req, res) => {
   res.json({
     status: 'healthy',
     uptimeSeconds: Math.floor(process.uptime()),
     memoryMB: Math.round(process.memoryUsage().rss / 1024 / 1024),
+    traderMode: trader.mode,
+    traderRunning: trader.running,
     watchdog
   });
+});
+
+// Live AutoTrader Telemetry API
+app.get('/api/trader/status', (req, res) => {
+  res.json(trader.getStatus());
+});
+
+// Protected Trader Start/Stop Control
+app.post('/api/trader/control', (req, res) => {
+  const adminToken = process.env.ADMIN_TOKEN;
+  if (adminToken && req.headers['x-admin-token'] !== adminToken) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  const { action } = req.body;
+  if (action === 'start') trader.running = true;
+  if (action === 'stop') trader.running = false;
+  res.json({ success: true, running: trader.running });
 });
 
 // Comments API
@@ -66,36 +81,12 @@ app.post('/api/comments', (req, res) => {
   });
 });
 
-// Auto-Restarting Background Worker (if BOT_CMD env var is set)
-function startWorker() {
-  const cmd = process.env.BOT_CMD;
-  if (!cmd) return;
-  const [bin, ...args] = cmd.split(' ');
-  const child = spawn(bin, args, { stdio: 'inherit', env: process.env });
-  watchdog.worker.running = true;
-  watchdog.worker.pid = child.pid;
-  child.on('exit', (code) => {
-    watchdog.worker.running = false;
-    watchdog.worker.restarts += 1;
-    watchdog.worker.lastExit = { code, time: new Date().toISOString() };
-    watchdog.errorsLogged.unshift(`Worker exited (${code}) at ${watchdog.worker.lastExit.time}`);
-    watchdog.errorsLogged = watchdog.errorsLogged.slice(0, 20);
-    setTimeout(startWorker, 10000);
-  });
-}
-
-// Continuous 60-Second Self-Check Loop
+// Run Trader Scan Every 30 Seconds
+trader.scanAndTrade();
 setInterval(() => {
   watchdog.checksRun += 1;
   watchdog.lastCheck = new Date().toISOString();
-  const requiredPages = ['index.html', 'signals.html', 'pay.html'];
-  for (const page of requiredPages) {
-    if (!fs.existsSync(path.join(__dirname, 'public', page))) {
-      watchdog.errorsLogged.unshift(`Missing page: ${page} at ${watchdog.lastCheck}`);
-      watchdog.errorsLogged = watchdog.errorsLogged.slice(0, 20);
-    }
-  }
-}, 60000);
+  trader.scanAndTrade();
+}, 30000);
 
-startWorker();
-app.listen(PORT, '0.0.0.0', () => console.log('KorerussBiz Hub + Watchdog live on port ' + PORT));
+app.listen(PORT, '0.0.0.0', () => console.log('KorerussBiz Engine + AutoTrader live on port ' + PORT));
