@@ -10,23 +10,36 @@ const COMMENTS_FILE = path.join(__dirname, 'comments.json');
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Health & Bot Status Endpoint (required for Koyeb health checks)
-let botStatus = { running: false, pid: null, lastStart: null, lastExit: null };
+// Watchdog & Self-Monitoring State
+const watchdog = {
+  startedAt: new Date().toISOString(),
+  checksRun: 0,
+  lastCheck: null,
+  errorsLogged: [],
+  worker: { running: false, pid: null, restarts: 0, lastExit: null }
+};
 
+// Front-Page & Monetization Routes
+app.get('/signals', (req, res) => res.sendFile(path.join(__dirname, 'public', 'signals.html')));
+app.get('/pay', (req, res) => res.sendFile(path.join(__dirname, 'public', 'pay.html')));
+app.get('/referrals', (req, res) => res.sendFile(path.join(__dirname, 'public', 'referrals.html')));
+
+// Affiliate Redirect Tracker
+app.get('/go/binance', (req, res) => {
+  res.redirect(302, 'https://www.binance.com/referral/earn-together/refer2earn-usdc/claim?hl=en&ref=GRO_28502_7C64B&utm_source=referral_entrance');
+});
+
+// Live Health & Watchdog Endpoint
 app.get('/health', (req, res) => {
   res.json({
-    status: 'ok',
-    uptime: process.uptime(),
-    bot: botStatus,
-    dbConfigured: Boolean(process.env.DATABASE_URL)
+    status: 'healthy',
+    uptimeSeconds: Math.floor(process.uptime()),
+    memoryMB: Math.round(process.memoryUsage().rss / 1024 / 1024),
+    watchdog
   });
 });
 
-// Clean Routes for Monetization & Signals Hub
-app.get('/signals', (req, res) => res.sendFile(path.join(__dirname, 'public', 'signals.html')));
-app.get('/pay', (req, res) => res.sendFile(path.join(__dirname, 'public', 'pay.html')));
-
-// Existing Comments API
+// Comments API
 app.get('/api/comments', (req, res) => {
   fs.readFile(COMMENTS_FILE, 'utf8', (err, data) => {
     if (err) return res.json([]);
@@ -53,19 +66,36 @@ app.post('/api/comments', (req, res) => {
   });
 });
 
-// Optional Background Worker Runner (set BOT_CMD in Koyeb env vars, e.g. "python3 worker.py")
+// Auto-Restarting Background Worker (if BOT_CMD env var is set)
 function startWorker() {
   const cmd = process.env.BOT_CMD;
   if (!cmd) return;
   const [bin, ...args] = cmd.split(' ');
   const child = spawn(bin, args, { stdio: 'inherit', env: process.env });
-  botStatus = { running: true, pid: child.pid, lastStart: new Date().toISOString(), lastExit: null };
+  watchdog.worker.running = true;
+  watchdog.worker.pid = child.pid;
   child.on('exit', (code) => {
-    botStatus.running = false;
-    botStatus.lastExit = { code, time: new Date().toISOString() };
-    setTimeout(startWorker, 10000); // Auto-restart after 10s
+    watchdog.worker.running = false;
+    watchdog.worker.restarts += 1;
+    watchdog.worker.lastExit = { code, time: new Date().toISOString() };
+    watchdog.errorsLogged.unshift(`Worker exited (${code}) at ${watchdog.worker.lastExit.time}`);
+    watchdog.errorsLogged = watchdog.errorsLogged.slice(0, 20);
+    setTimeout(startWorker, 10000);
   });
 }
 
+// Continuous 60-Second Self-Check Loop
+setInterval(() => {
+  watchdog.checksRun += 1;
+  watchdog.lastCheck = new Date().toISOString();
+  const requiredPages = ['index.html', 'signals.html', 'pay.html'];
+  for (const page of requiredPages) {
+    if (!fs.existsSync(path.join(__dirname, 'public', page))) {
+      watchdog.errorsLogged.unshift(`Missing page: ${page} at ${watchdog.lastCheck}`);
+      watchdog.errorsLogged = watchdog.errorsLogged.slice(0, 20);
+    }
+  }
+}, 60000);
+
 startWorker();
-app.listen(PORT, '0.0.0.0', () => console.log('Koreruss Hub live on port ' + PORT));
+app.listen(PORT, '0.0.0.0', () => console.log('KorerussBiz Hub + Watchdog live on port ' + PORT));

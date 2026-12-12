@@ -1,6 +1,10 @@
 node_modules/
 *.env
 .env*
+finex/
+flux-trade/
+trading-assist/
+jesse/
 gupax/
 monero-suite/
 nodejs-pool/
